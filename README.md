@@ -42,7 +42,7 @@ Output: `data/prompts/<clip>_team_a.json`
 ### 3. Segment and track the players — ▶️ script (GPU)
 
 ```bash
-sbatch run_tracking.sbatch data/prompts/<clip>_team_a.json
+bash run_tracking.sbatch data/prompts/<clip>_team_a.json
 ```
 
 Or without Slurm: `python track_players.py data/prompts/<clip>_team_a.json`
@@ -85,3 +85,31 @@ python render_final.py data/segmentation/<clip>_team_a data/calibration/<clip>_c
 ```
 
 Output: `data/final/<clip>_team_a.mp4`
+
+## Folder structure
+
+`data/` and `logs/` are not in git. The scripts create the `data/` folders; `run_tracking.sbatch` creates `logs/`. After running the pipeline:
+
+```
+data/
+├── input_videos/       <clip>.mp4                      step 1
+├── prompts/            <clip>_team_a.json              step 2
+├── sam3/               SAM3 model weights              step 3 (downloaded on first run)
+├── segmentation/
+│   └── <clip>_team_a/                                  step 3
+│       ├── instances/  frame_000000.png, ...           player id per pixel
+│       ├── boxes.csv                                   bounding boxes per frame
+│       ├── overlay.mp4                                 masks drawn on the clip
+│       ├── meta.json
+│       └── players.json                                step 4: back numbers / names
+├── calibration/
+│   ├── <clip>.json                                     step 5: clicked reference points
+│   ├── <clip>_cameras.json                             step 6: camera for every frame
+│   └── <clip>_overlay.mp4                              step 6: field lines drawn on the clip
+├── field_positions/
+│   ├── <clip>_team_a.csv                               step 7: positions in metres
+│   └── <clip>_team_a.mp4                               step 7: check video
+└── final/
+    └── <clip>_team_a.mp4                               step 8: final video
+logs/                   Slurm logs of step 3
+```
