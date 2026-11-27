@@ -4,6 +4,7 @@
 # Submit from the repo root (creates logs/ and submits itself with sbatch):
 #   bash run_tracking.sbatch data/prompts/<clip>_team_a.json
 #   bash run_tracking.sbatch <prompts.json> --max-frames 50 --overwrite   # extra args go to track_players.py
+#   bash run_tracking.sbatch <prompts.json> --only 1,4,5   # re-track corrected players, keep the others
 #
 # Output: data/segmentation/<prompts name>/, log: logs/track-<jobid>.out
 #

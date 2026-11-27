@@ -9,9 +9,11 @@
 Needs the outputs of track_players.py, camera_track.py and project_players.py.
 
 Usage:
-    python render_final.py data/segmentation/eucf26_1st_score_team_a \
-        data/calibration/eucf26_1st_score_cameras.json
-    (writes data/final/eucf26_1st_score_team_a.mp4)
+    python render_final.py eucf26_1st_score_team_a   # writes data/final/eucf26_1st_score_team_a.mp4
+    python render_final.py eucf26_1st_score          # all tracked teams of the clip
+Files are found like in project_players.py (data/segmentation/<name>,
+data/calibration/<clip>_cameras.json, data/field_positions/<name>.csv). Explicit paths still work:
+    python render_final.py data/segmentation/<seg> data/calibration/<clip>_cameras.json
 
 Player labels: jersey numbers from data/segmentation/<seg>/players.json (step 3 of
 track_players.ipynb); ids without a number are labelled with the track id.
@@ -32,7 +34,7 @@ from calibration_tool import load_calibration
 from field_model import apply_h, project_template_lines
 from player_names import load_players, player_label
 from player_prompts import VideoReader
-from project_players import TRAIL_S, FieldMap, _label, color, draw_map
+from project_players import TRAIL_S, FieldMap, _label, color, draw_map, find_runs
 
 REPO = Path(__file__).resolve().parent
 
@@ -134,7 +136,9 @@ def panel_markers(frame, rows, boxes, G, sc, labels):
     return img
 
 
-def render_final(seg_dir, cameras_path, positions_csv=None, out_path=None, out_width=1280):
+def render_final(seg_dir, cameras_path=None, positions_csv=None, out_path=None, out_width=1280):
+    if cameras_path is None or not (Path(seg_dir) / "instances").is_dir():
+        (seg_dir, cameras_path), = find_runs(str(seg_dir), cameras_path)
     seg_dir, cameras_path = Path(seg_dir), Path(cameras_path)
     cams = json.loads(cameras_path.read_text())
     template = load_calibration(_repo_path(cams["calibration"]))["template"]
@@ -143,6 +147,8 @@ def render_final(seg_dir, cameras_path, positions_csv=None, out_path=None, out_w
     size = (vid.info["width"], vid.info["height"])
     positions_csv = Path(positions_csv) if positions_csv else REPO / "data" / "field_positions" / f"{seg_dir.name}.csv"
     out_path = Path(out_path) if out_path else REPO / "data" / "final" / f"{seg_dir.name}.mp4"
+    if not positions_csv.exists():
+        raise FileNotFoundError(f"{positions_csv} not found; run project_players.py {seg_dir.name} first")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     players = load_players(seg_dir)
     labels = {int(i): player_label(i, players) for i in pd.read_csv(seg_dir / "boxes.csv").obj_id.unique()}
@@ -199,12 +205,19 @@ def render_final(seg_dir, cameras_path, positions_csv=None, out_path=None, out_w
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("segmentation", help="track_players.py output directory")
-    ap.add_argument("cameras", help="camera_track.py output (<video>_cameras.json)")
+    ap.add_argument("name", help="segmentation (e.g. <clip>_team_a) or clip name (all its teams); "
+                                 "a path to a segmentation folder also works")
+    ap.add_argument("cameras", nargs="?",
+                    help="camera_track.py output (default: data/calibration/<clip>_cameras.json)")
     ap.add_argument("--positions", help="project_players.py CSV (default: data/field_positions/<seg>.csv)")
     ap.add_argument("--out", help="output mp4 (default: data/final/<seg>.mp4)")
     args = ap.parse_args()
-    render_final(args.segmentation, args.cameras, args.positions, args.out)
+    runs = find_runs(args.name, args.cameras)
+    if len(runs) > 1 and (args.positions or args.out):
+        ap.error(f"--positions / --out need a single segmentation; '{args.name}' has {len(runs)}")
+    for seg_dir, cameras in runs:
+        print(f"== {seg_dir.name} (cameras: {cameras.name})")
+        render_final(seg_dir, cameras, args.positions, args.out)
     return 0
 
 

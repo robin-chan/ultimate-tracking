@@ -49,6 +49,14 @@ Or without Slurm: `python track_players.py data/prompts/<clip>_team_a.json`
 
 Output: `data/segmentation/<clip>_team_a/`
 
+If a player gets lost or switches to someone else (players crossing, leaving the frame), add corrections in
+`track_players.ipynb` (step 2b) and run this step again.
+To re-track only the corrected players and keep the others from the previous run (might be faster):
+
+```bash
+bash run_tracking.sbatch data/prompts/<clip>_team_a.json --only 1,4,5
+```
+
 ### 4. Enter back numbers and names — 🖱️ manual (optional)
 
 Open `track_players.ipynb` → **Step 3**. Type the back number for each id and click **save**.
@@ -73,15 +81,17 @@ Output: `data/calibration/<clip>_cameras.json`, plus `<clip>_overlay.mp4` to che
 ### 7. Project the players onto the field — ▶️ script
 
 ```bash
-python project_players.py data/segmentation/<clip>_team_a data/calibration/<clip>_cameras.json
+python project_players.py <clip>_team_a     # or just <clip>: all tracked teams of the clip
 ```
+
+Finds `data/segmentation/<clip>_team_a/` and `data/calibration/<clip>_cameras.json` by itself.
 
 Output: `data/field_positions/<clip>_team_a.csv` (positions in metres per frame and player)
 
 ### 8. Render the final video — ▶️ script
 
 ```bash
-python render_final.py data/segmentation/<clip>_team_a data/calibration/<clip>_cameras.json
+python render_final.py <clip>_team_a        # or just <clip>
 ```
 
 Output: `data/final/<clip>_team_a.mp4`

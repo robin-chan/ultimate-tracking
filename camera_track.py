@@ -116,6 +116,34 @@ def blend(cam_a, cam_b, w):
     return np.r_[r, (1 - w) * cam_a[3] + w * cam_b[3]]
 
 
+def fit_joint_best(frames, template, size, cal):
+    """Shared camera position from all keyframes. The fit has local minima (with few
+    references, e.g. cones on one sideline only, a camera low inside the field can fit
+    them too), so it is started from the cameras the calibration tool saved (the
+    solution seen there) and from scratch, and the better fit is kept."""
+    saved = {f: v["camera"]["params"] for f, v in cal["frames"].items()
+             if f in frames and (v.get("camera") or {}).get("params") is not None}
+    candidates = []
+    for label, init in (("calibration tool", saved), ("from scratch", None)):
+        if label == "calibration tool" and not saved:
+            continue
+        C, rms = fit_joint(frames, template, size, init=init)
+        if C is None:
+            print(f"  joint fit ({label}): {rms}")
+            continue
+        score = float(np.sqrt(np.mean([r ** 2 for r in rms.values()])))
+        print(f"  joint fit ({label}): position {np.round(C, 1)} m, rms {score:.1f} px "
+              f"({', '.join(f'{f}: {r:.1f}' for f, r in sorted(rms.items()))})")
+        candidates.append((score, C, rms))
+    if not candidates:
+        return None, "no keyframe can be solved"
+    _, C, rms = min(candidates, key=lambda c: c[0])
+    if C[2] < 1.5:
+        print(f"WARNING: camera height {C[2]:.1f} m is implausible; the references probably don't "
+              f"pin down the camera (add references off the far sideline, e.g. the near sideline)")
+    return C, rms
+
+
 def track_camera(calib_path, video=True):
     calib_path = Path(calib_path)
     cal = load_calibration(calib_path)
@@ -129,13 +157,15 @@ def track_camera(calib_path, video=True):
 
     # 1. shared camera position + keyframe cameras
     frames = {f: v["correspondences"] for f, v in cal["frames"].items() if v["correspondences"]}
-    C, rms = fit_joint(frames, t, size)
+    C, rms = fit_joint_best(frames, t, size, cal)
     if C is None:
         raise RuntimeError(f"can't fit the camera position: {rms}")
     print(f"camera position {np.round(C, 1)} m (from keyframes {sorted(frames)})")
     keys = {}
     for f, corrs in sorted(frames.items()):
-        H, err, info = fit_homography(corrs, t, size, camera_position=C)
+        saved = (cal["frames"][f].get("camera") or {}).get("params")
+        H, err, info = fit_homography(corrs, t, size, camera_position=C,
+                                      init=[saved] if saved is not None else ())
         if H is None:
             print(f"  keyframe {f}: not solved ({err}), skipped")
             continue
@@ -178,7 +208,10 @@ def track_camera(calib_path, video=True):
         p = np.r_[cams[f][:3], C, cams[f][3]]
         G = camera_to_g(p, size)
         H = np.linalg.inv(G)
-        H /= H[2, 2] if abs(H[2, 2]) > 1e-12 else 1
+        # scale by |H[2,2]|, keeping the sign: apply_h treats a negative w as "behind the
+        # camera / above the horizon". (Dividing by H[2,2] itself flipped every H whose
+        # image corner (0, 0) lies above the horizon, and all positions became NaN.)
+        H /= abs(H[2, 2]) if abs(H[2, 2]) > 1e-12 else 1
         out["frames"][str(f)] = {"H": H.tolist(), "focal_px": float(np.exp(cams[f][3])),
                                  "rotvec": [float(v) for v in cams[f][:3]]}
     stem = calib_path.stem

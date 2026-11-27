@@ -19,9 +19,12 @@ Field coordinates: metres, origin at the field centre, x along the field (to the
 the camera view), y across (towards the far sideline).
 
 Usage:
-    python project_players.py data/segmentation/eucf26_1st_score_team_a \
-        data/calibration/eucf26_1st_score_cameras.json
-    python project_players.py <segmentation dir> <cameras.json> --no-video
+    python project_players.py eucf26_1st_score_team_a     # one tracked team
+    python project_players.py eucf26_1st_score            # all tracked teams of the clip
+    python project_players.py <name> --no-video
+The name is looked up in data/segmentation/; the cameras are data/calibration/<clip>_cameras.json
+(clip from the segmentation's meta.json). Explicit paths still work:
+    python project_players.py data/segmentation/<seg> data/calibration/<clip>_cameras.json
 """
 
 import argparse
@@ -357,7 +360,51 @@ def _label(img, text, org, col):
 
 # ---------------------------------------------------------------- main
 
-def project_players(seg_dir, cameras_path, video=True, out_dir=None):
+SEG_ROOT = REPO / "data" / "segmentation"
+CALIB_ROOT = REPO / "data" / "calibration"
+
+
+def _clip_of(seg_dir):
+    meta = Path(seg_dir) / "meta.json"
+    if not meta.exists():
+        raise FileNotFoundError(f"{meta} not found (written by track_players.py)")
+    return Path(json.loads(meta.read_text())["video"]).stem
+
+
+def find_runs(name, cameras=None):
+    """Resolve a name to [(segmentation dir, cameras json)].
+
+    name: a segmentation (folder name in data/segmentation/, e.g. "<clip>_team_a", or a
+    path to it) or a clip name ("<clip>"; all of its segmentations). The cameras file is
+    data/calibration/<clip>_cameras.json unless `cameras` is given."""
+    p = Path(name)
+    if (p / "instances").is_dir():
+        segs = [p]
+    elif (SEG_ROOT / name / "instances").is_dir():
+        segs = [SEG_ROOT / name]
+    else:
+        clip = p.stem  # also accepts "data/input_videos/<clip>.mp4"
+        segs = [d for d in sorted(SEG_ROOT.iterdir()) if (d / "meta.json").exists() and _clip_of(d) == clip] \
+            if SEG_ROOT.is_dir() else []
+        if not segs:
+            have = sorted(d.name for d in SEG_ROOT.iterdir() if d.is_dir()) if SEG_ROOT.is_dir() else []
+            raise FileNotFoundError(f"'{name}' is neither a segmentation in {SEG_ROOT} nor a clip with "
+                                    f"segmentations there; available: {', '.join(have) or 'none'}")
+    runs = []
+    for seg in segs:
+        cam = Path(cameras) if cameras else CALIB_ROOT / f"{_clip_of(seg)}_cameras.json"
+        if not cam.exists():
+            raise FileNotFoundError(f"{cam} not found; run camera_track.py on "
+                                    f"data/calibration/{_clip_of(seg)}.json first")
+        runs.append((seg, cam))
+    return runs
+
+
+def project_players(seg_dir, cameras_path=None, video=True, out_dir=None):
+    """seg_dir: segmentation folder or name (see find_runs); cameras_path: default
+    data/calibration/<clip>_cameras.json."""
+    if cameras_path is None or not (Path(seg_dir) / "instances").is_dir():
+        (seg_dir, cameras_path), = find_runs(str(seg_dir), cameras_path)
     seg_dir, cameras_path = Path(seg_dir), Path(cameras_path)
     cams = json.loads(cameras_path.read_text())
     cal = load_calibration(REPO / cams["calibration"] if not Path(cams["calibration"]).is_absolute()
@@ -404,11 +451,15 @@ def project_players(seg_dir, cameras_path, video=True, out_dir=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("segmentation", help="track_players.py output directory (with instances/)")
-    ap.add_argument("cameras", help="camera_track.py output (<video>_cameras.json)")
+    ap.add_argument("name", help="segmentation (e.g. <clip>_team_a) or clip name (all its teams); "
+                                 "a path to a segmentation folder also works")
+    ap.add_argument("cameras", nargs="?",
+                    help="camera_track.py output (default: data/calibration/<clip>_cameras.json)")
     ap.add_argument("--no-video", action="store_true")
     args = ap.parse_args()
-    project_players(args.segmentation, args.cameras, video=not args.no_video)
+    for seg_dir, cameras in find_runs(args.name, args.cameras):
+        print(f"== {seg_dir.name} (cameras: {cameras.name})")
+        project_players(seg_dir, cameras, video=not args.no_video)
     return 0
 
 
