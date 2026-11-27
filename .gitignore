@@ -1,0 +1,6 @@
+data/
+context/
+logs/
+__pycache__/
+.vscode/
+.ipynb_checkpoints/
