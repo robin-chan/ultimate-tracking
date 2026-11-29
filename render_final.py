@@ -15,12 +15,18 @@ Files are found like in project_players.py (data/segmentation/<name>,
 data/calibration/<clip>_cameras.json, data/field_positions/<name>.csv). Explicit paths still work:
     python render_final.py data/segmentation/<seg> data/calibration/<clip>_cameras.json
 
+Separate panels (--split): data/final/<seg>_segmentation.mp4, <seg>_markers.mp4, <seg>_map.mp4
+instead of the stacked video. If the stacked video data/final/<seg>.mp4 already exists, the
+panels are cropped out of it (no rendering); delete it to render the panels from scratch.
+    python render_final.py eucf26_1st_score_team_a --split
+
 Player labels: jersey numbers from data/segmentation/<seg>/players.json (step 3 of
 track_players.ipynb); ids without a number are labelled with the track id.
 """
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,6 +48,7 @@ MASK_ALPHA = 0.45
 GROUND_RADIUS_M = 0.6       # circle on the ground under a player
 LINE_COLOR = (0, 255, 255)
 GUIDE_COLOR = (0, 170, 220)
+PANELS = ("segmentation", "markers", "map")   # top to bottom; file suffixes for --split
 
 
 def _repo_path(p):
@@ -136,7 +143,46 @@ def panel_markers(frame, rows, boxes, G, sc, labels):
     return img
 
 
-def render_final(seg_dir, cameras_path=None, positions_csv=None, out_path=None, out_width=1280):
+def _panel_heights(size, template, out_width):
+    """Heights of the three stacked panels at out_width (video frame size: (w, h))."""
+    ph = int(round(size[1] * out_width / size[0]))
+    return ph, ph, FieldMap(template, out_width).size[1]
+
+
+def _writer(path, size, fps):
+    w = imageio_ffmpeg.write_frames(str(path), size, fps=fps, codec="libx264",
+                                    pix_fmt_out="yuv420p", quality=7, macro_block_size=8)
+    w.send(None)
+    return w
+
+
+def split_paths(out_path):
+    out_path = Path(out_path)
+    return [out_path.with_name(f"{out_path.stem}_{p}.mp4") for p in PANELS]
+
+
+def crop_panels(final_path, heights):
+    """Cut the three panels out of an existing stacked video (one ffmpeg pass, no rendering)."""
+    w = VideoReader(final_path).info["width"]
+    paths = split_paths(final_path)
+    chains, maps, y = [], [], 0
+    for i, (h, path) in enumerate(zip(heights, paths)):
+        # the 2 px separator lines cover rows y-1..y+1 of each boundary: smear the panel over them
+        top, bottom = (2 if i > 0 else 0), (1 if i < len(paths) - 1 else 0)
+        chains.append(f"[v{i}]crop={w}:{h - h % 2}:0:{y},"              # libx264 / yuv420p need even sizes
+                      f"fillborders=top={top}:bottom={bottom}:mode=smear[o{i}]")
+        maps += ["-map", f"[o{i}]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(path)]
+        y += h
+    graph = f"[0:v]split={len(paths)}" + "".join(f"[v{i}]" for i in range(len(paths))) + ";" + ";".join(chains)
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(final_path),
+                    "-filter_complex", graph, *maps], check=True)
+    for p in paths:
+        print(f"wrote {p}")
+    return paths
+
+
+def render_final(seg_dir, cameras_path=None, positions_csv=None, out_path=None, out_width=1280, split=False):
+    """split: write the three panels as separate videos (cropped from out_path if it exists)."""
     if cameras_path is None or not (Path(seg_dir) / "instances").is_dir():
         (seg_dir, cameras_path), = find_runs(str(seg_dir), cameras_path)
     seg_dir, cameras_path = Path(seg_dir), Path(cameras_path)
@@ -147,6 +193,13 @@ def render_final(seg_dir, cameras_path=None, positions_csv=None, out_path=None, 
     size = (vid.info["width"], vid.info["height"])
     positions_csv = Path(positions_csv) if positions_csv else REPO / "data" / "field_positions" / f"{seg_dir.name}.csv"
     out_path = Path(out_path) if out_path else REPO / "data" / "final" / f"{seg_dir.name}.mp4"
+    if split and out_path.exists():
+        inputs = [cameras_path, positions_csv, seg_dir / "boxes.csv", seg_dir / "players.json"]
+        if any(p.exists() and p.stat().st_mtime > out_path.stat().st_mtime for p in inputs):
+            print(f"warning: {out_path.name} is older than its inputs; delete it to re-render the panels")
+        print(f"cropping the panels from {out_path}")
+        final_width = VideoReader(out_path).info["width"]
+        return crop_panels(out_path, _panel_heights(size, template, final_width))
     if not positions_csv.exists():
         raise FileNotFoundError(f"{positions_csv} not found; run project_players.py {seg_dir.name} first")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,9 +222,11 @@ def render_final(seg_dir, cameras_path=None, positions_csv=None, out_path=None, 
     total_h += total_h % 2
     trail = int(TRAIL_S * fps)
 
-    writer = imageio_ffmpeg.write_frames(str(out_path), (out_width, total_h), fps=fps, codec="libx264",
-                                         pix_fmt_out="yuv420p", quality=7, macro_block_size=8)
-    writer.send(None)
+    if split:
+        paths = split_paths(out_path)
+        writers = [_writer(p, (out_width, h), fps) for p, h in zip(paths, _panel_heights(size, template, out_width))]
+    else:
+        paths, writers = [out_path], [_writer(out_path, (out_width, total_h), fps)]
     try:
         for f in range(len(vid)):
             H = np.array(cams["frames"][str(f)]["H"])
@@ -190,17 +245,23 @@ def render_final(seg_dir, cameras_path=None, positions_csv=None, out_path=None, 
             _panel_title(p2, f"2  field positions      frame {f}   {f / fps:5.2f} s")
             _panel_title(p3, "3  bird's-eye view")
 
-            canvas = np.zeros((total_h, out_width, 3), np.uint8)
-            canvas[:ph], canvas[ph:2 * ph], canvas[2 * ph:2 * ph + fmap.size[1]] = p1, p2, p3
-            cv2.line(canvas, (0, ph), (out_width, ph), (0, 0, 0), 2)
-            cv2.line(canvas, (0, 2 * ph), (out_width, 2 * ph), (0, 0, 0), 2)
-            writer.send(np.ascontiguousarray(canvas))
+            if split:
+                for w, p in zip(writers, (p1, p2, p3)):
+                    w.send(np.ascontiguousarray(p))
+            else:
+                canvas = np.zeros((total_h, out_width, 3), np.uint8)
+                canvas[:ph], canvas[ph:2 * ph], canvas[2 * ph:2 * ph + fmap.size[1]] = p1, p2, p3
+                cv2.line(canvas, (0, ph), (out_width, ph), (0, 0, 0), 2)
+                cv2.line(canvas, (0, 2 * ph), (out_width, 2 * ph), (0, 0, 0), 2)
+                writers[0].send(np.ascontiguousarray(canvas))
             if f % 100 == 0:
                 print(f"  frame {f}/{len(vid)}", flush=True)
     finally:
-        writer.close()
-    print(f"wrote {out_path}")
-    return out_path
+        for w in writers:
+            w.close()
+    for p in paths:
+        print(f"wrote {p}")
+    return paths if split else out_path
 
 
 def main():
@@ -211,13 +272,16 @@ def main():
                     help="camera_track.py output (default: data/calibration/<clip>_cameras.json)")
     ap.add_argument("--positions", help="project_players.py CSV (default: data/field_positions/<seg>.csv)")
     ap.add_argument("--out", help="output mp4 (default: data/final/<seg>.mp4)")
+    ap.add_argument("--split", action="store_true",
+                    help="write the three panels as separate videos <out>_{segmentation,markers,map}.mp4 "
+                         "(cropped from <out> if it exists)")
     args = ap.parse_args()
     runs = find_runs(args.name, args.cameras)
     if len(runs) > 1 and (args.positions or args.out):
         ap.error(f"--positions / --out need a single segmentation; '{args.name}' has {len(runs)}")
     for seg_dir, cameras in runs:
         print(f"== {seg_dir.name} (cameras: {cameras.name})")
-        render_final(seg_dir, cameras, args.positions, args.out)
+        render_final(seg_dir, cameras, args.positions, args.out, split=args.split)
     return 0
 
 

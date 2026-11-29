@@ -96,6 +96,14 @@ python render_final.py <clip>_team_a        # or just <clip>
 
 Output: `data/final/<clip>_team_a.mp4`
 
+To get the three panels as separate videos, add `--split`. If the final video already exists, the panels are cut out of it (no rendering):
+
+```bash
+python render_final.py <clip>_team_a --split
+```
+
+Output: `data/final/<clip>_team_a_segmentation.mp4`, `<clip>_team_a_markers.mp4`, `<clip>_team_a_map.mp4`
+
 ## Folder structure
 
 `data/` and `logs/` are not in git. The scripts create the `data/` folders; `run_tracking.sbatch` creates `logs/`. After running the pipeline:
@@ -120,6 +128,7 @@ data/
 │   ├── <clip>_team_a.csv                               step 7: positions in metres
 │   └── <clip>_team_a.mp4                               step 7: check video
 └── final/
-    └── <clip>_team_a.mp4                               step 8: final video
+    ├── <clip>_team_a.mp4                               step 8: final video
+    └── <clip>_team_a_{segmentation,markers,map}.mp4    step 8 with --split: one video per panel
 logs/                   Slurm logs of step 3
 ```
